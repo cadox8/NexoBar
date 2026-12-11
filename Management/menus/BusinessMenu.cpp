@@ -41,6 +41,9 @@ void BusinessMenu::loadExisting() {
         stored->city, stored->province, stored->country,
         stored->phone.value_or(""), stored->email.value_or(""), stored->license
     };
+    if (stored->fiscalMode == "SIN_VERIFACTU") selectedFiscalMode_ = 0;
+    else if (stored->fiscalMode == "VERIFACTU") selectedFiscalMode_ = 2;
+    else selectedFiscalMode_ = 1;
 }
 
 void BusinessMenu::refresh() {
@@ -78,13 +81,22 @@ void BusinessMenu::init() {
             rows.push_back(fieldCells_[i]);
     }
     auto fields = ftxui::Container::Vertical(rows);
+    fiscalModeMenu_ = ftxui::Menu(&fiscalModeOptions_, &selectedFiscalMode_);
+    auto fiscalModeCell = ftxui::Renderer(fiscalModeMenu_, [this] {
+        return ftxui::vbox({
+                   ftxui::text("Fiscal mode") | ftxui::bold,
+                   fiscalModeMenu_->Render() | ftxui::border,
+                   ftxui::text("VERIFACTU submission is not enabled in this build.") | ftxui::dim
+               }) | ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, 6);
+    });
     auto saveButton = ftxui::Button("Save", [this] { save(); });
     auto backButton = ftxui::Button("Back", [this] {
         if (on_back) on_back();
     });
     auto buttons = ftxui::Container::Horizontal({saveButton, backButton});
-    auto content = ftxui::Container::Vertical({fields, buttons});
+    auto content = ftxui::Container::Vertical({fields, fiscalModeCell, buttons});
     auto focusOrder = inputs_;
+    focusOrder.push_back(fiscalModeMenu_);
     focusOrder.push_back(saveButton);
     focusOrder.push_back(backButton);
 
@@ -154,6 +166,15 @@ void BusinessMenu::save() {
         business.phone = values[8].empty() ? std::nullopt : std::optional<std::string>(values[8]);
         business.email = values[9].empty() ? std::nullopt : std::optional<std::string>(values[9]);
         business.license = values[10];
+        switch (selectedFiscalMode_) {
+            case 0: business.fiscalMode = "SIN_VERIFACTU"; break;
+            case 1: business.fiscalMode = "NO_VERIFACTU"; break;
+            case 2: business.fiscalMode = "VERIFACTU"; break;
+            default:
+                feedback_ = "Select a valid fiscal mode.";
+                feedbackColor_ = ftxui::Color::Red;
+                return;
+        }
 
         database_.transaction([&] {
             if (existing) database_.update<nexobar::Business>(business);

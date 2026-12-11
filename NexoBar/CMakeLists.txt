@@ -117,7 +117,8 @@ install(TARGETS ${PROJECT_NAME}
         RUNTIME DESTINATION . COMPONENT NexoBarRuntime)
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/resources/"
         DESTINATION resources COMPONENT NexoBarRuntime
-        PATTERN "certs/*" EXCLUDE)
+        PATTERN "certs/*" EXCLUDE
+        PATTERN "config.json" EXCLUDE)
 install(DIRECTORY DESTINATION resources/certs COMPONENT NexoBarRuntime)
 
 # Bundle only runtime libraries actually referenced by NexoBar.
@@ -179,14 +180,8 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
 
 set(NEXOBAR_CODESIGN_THUMBPRINT "$ENV{NEXOBAR_CODESIGN_THUMBPRINT}" CACHE STRING
         "SHA-1 thumbprint of a Windows certificate with the Code Signing EKU")
-file(READ "${CMAKE_SOURCE_DIR}/Platform/fiscal/SoftwareProducerIdentity.h" NEXOBAR_PRODUCER_IDENTITY)
-string(REGEX MATCH "CodeSigningCertificateThumbprint[ \t]*=[ \t]*\"([0-9A-Fa-f ]*)\""
-       NEXOBAR_CODESIGN_IDENTITY_MATCH "${NEXOBAR_PRODUCER_IDENTITY}")
-set(NEXOBAR_IDENTITY_CODESIGN_THUMBPRINT "${CMAKE_MATCH_1}")
 string(REPLACE " " "" NEXOBAR_CODESIGN_THUMBPRINT "${NEXOBAR_CODESIGN_THUMBPRINT}")
-string(REPLACE " " "" NEXOBAR_IDENTITY_CODESIGN_THUMBPRINT "${NEXOBAR_IDENTITY_CODESIGN_THUMBPRINT}")
 string(TOUPPER "${NEXOBAR_CODESIGN_THUMBPRINT}" NEXOBAR_CODESIGN_THUMBPRINT)
-string(TOUPPER "${NEXOBAR_IDENTITY_CODESIGN_THUMBPRINT}" NEXOBAR_IDENTITY_CODESIGN_THUMBPRINT)
 set(NEXOBAR_REQUIRE_CODESIGN_DEFAULT OFF)
 if (DEFINED ENV{NEXOBAR_REQUIRE_CODESIGN} AND "$ENV{NEXOBAR_REQUIRE_CODESIGN}" STREQUAL "ON")
     set(NEXOBAR_REQUIRE_CODESIGN_DEFAULT ON)
@@ -196,13 +191,21 @@ option(NEXOBAR_REQUIRE_CODESIGN "Fail a Windows production build unless Authenti
 if (WIN32 AND NEXOBAR_REQUIRE_CODESIGN AND NOT NEXOBAR_CODESIGN_THUMBPRINT)
     message(FATAL_ERROR "A production Windows build requires NEXOBAR_CODESIGN_THUMBPRINT")
 endif ()
-if (WIN32 AND NEXOBAR_CODESIGN_THUMBPRINT AND
-    NOT NEXOBAR_CODESIGN_THUMBPRINT STREQUAL NEXOBAR_IDENTITY_CODESIGN_THUMBPRINT)
-    message(FATAL_ERROR
-            "NEXOBAR_CODESIGN_THUMBPRINT does not match SoftwareProducerIdentity::CodeSigningCertificateThumbprint")
-endif ()
 if (WIN32 AND NEXOBAR_CODESIGN_THUMBPRINT)
-    find_program(NEXOBAR_SIGNTOOL signtool REQUIRED)
+    find_program(NEXOBAR_SIGNTOOL NAMES signtool.exe signtool)
+    if (NOT NEXOBAR_SIGNTOOL)
+        file(GLOB NEXOBAR_SIGNTOOL_CANDIDATES
+                "$ENV{ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/signtool.exe")
+        list(SORT NEXOBAR_SIGNTOOL_CANDIDATES COMPARE NATURAL ORDER DESCENDING)
+        if (NEXOBAR_SIGNTOOL_CANDIDATES)
+            list(GET NEXOBAR_SIGNTOOL_CANDIDATES 0 NEXOBAR_SIGNTOOL)
+            set(NEXOBAR_SIGNTOOL "${NEXOBAR_SIGNTOOL}" CACHE FILEPATH
+                    "Windows SDK SignTool executable" FORCE)
+        endif ()
+    endif ()
+    if (NOT NEXOBAR_SIGNTOOL)
+        message(FATAL_ERROR "SignTool.exe was not found in PATH or the Windows SDK")
+    endif ()
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
             COMMAND "${NEXOBAR_SIGNTOOL}" sign /s My
                     /sha1 "${NEXOBAR_CODESIGN_THUMBPRINT}" /fd SHA256

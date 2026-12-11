@@ -23,6 +23,7 @@ namespace nexobar {
         std::string license;
         std::string installationNumber;
         bool qrEnabled{true};
+        std::string fiscalMode{"NO_VERIFACTU"};
     };
 
     using BusinessTable = Nearon::Table<"business", Business,
@@ -53,6 +54,8 @@ namespace nexobar {
     Nearon::Column<"installation_number", &Business::installationNumber, Nearon::Default<"''">>
     ,
     Nearon::Column<"qr_enabled", &Business::qrEnabled, Nearon::Default<"1">>
+    ,
+    Nearon::Column<"fiscal_mode", &Business::fiscalMode, Nearon::Default<"'NO_VERIFACTU'">>
     >;
 
     NEARON_TABLE(BusinessTable);

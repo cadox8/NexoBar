@@ -312,6 +312,32 @@ namespace nexobar {
         }
     }
 
+    void XadesSigner::validatePkcs12(const std::filesystem::path& pkcs12Path,
+                                     const std::string_view password) {
+        ERR_clear_error();
+        Bio input(BIO_new_file(pkcs12Path.string().c_str(), "rb"), BIO_free);
+        if (!input) throw std::runtime_error("errors.fiscal_certificate_open");
+        P12 bundle(d2i_PKCS12_bio(input.get(), nullptr), PKCS12_free);
+        if (!bundle) fail("errors.fiscal_certificate_read");
+        EVP_PKEY* rawKey = nullptr;
+        X509* rawCertificate = nullptr;
+        STACK_OF(X509)* chain = nullptr;
+        const std::string secret(password);
+        if (PKCS12_parse(bundle.get(), secret.c_str(), &rawKey, &rawCertificate, &chain) != 1)
+            fail("errors.fiscal_certificate_password");
+        Key key(rawKey, EVP_PKEY_free);
+        Cert certificate(rawCertificate, X509_free);
+        if (chain) sk_X509_pop_free(chain, X509_free);
+        if (!key || !certificate) throw std::runtime_error("errors.fiscal_certificate_key");
+        if (X509_cmp_current_time(X509_get0_notBefore(certificate.get())) > 0 ||
+            X509_cmp_current_time(X509_get0_notAfter(certificate.get())) < 0)
+            throw std::runtime_error("errors.fiscal_certificate_expired");
+        if (!isQualifiedCertificate(certificate.get()))
+            throw std::runtime_error("errors.fiscal_certificate_not_qualified");
+        if (EVP_PKEY_base_id(key.get()) != EVP_PKEY_RSA || EVP_PKEY_bits(key.get()) < 1024)
+            throw std::runtime_error("errors.fiscal_certificate_algorithm");
+    }
+
     XadesResult XadesSigner::sign(const std::string_view xml,
                                   const std::filesystem::path& pkcs12Path,
                                   const std::string_view password,
@@ -480,7 +506,12 @@ namespace nexobar {
             while (storeHandle && (current = CertEnumCertificatesInStore(storeHandle, current)) != nullptr) {
                 const unsigned char* cursor = current->pbCertEncoded;
                 Cert candidate(d2i_X509(nullptr, &cursor, current->cbCertEncoded), X509_free);
-                if (!candidate || normalized(nameText(X509_get_subject_name(candidate.get()))).find(wanted) == std::string::npos)
+                if (!candidate ||
+                    (!wanted.empty() &&
+                     normalized(nameText(X509_get_subject_name(candidate.get()))).find(wanted) == std::string::npos) ||
+                    !isQualifiedCertificate(candidate.get()) ||
+                    X509_cmp_current_time(X509_get0_notBefore(candidate.get())) > 0 ||
+                    X509_cmp_current_time(X509_get0_notAfter(candidate.get())) < 0)
                     continue;
                 HCRYPTPROV_OR_NCRYPT_KEY_HANDLE temporary = 0;
                 DWORD keySpec = 0;
@@ -492,7 +523,11 @@ namespace nexobar {
                     if (keySpec == CERT_NCRYPT_KEY_SPEC) NCryptFreeObject(temporary);
                     else CryptReleaseContext(static_cast<HCRYPTPROV>(temporary), 0);
                 }
-                if (selected) throw std::runtime_error("errors.fiscal_certificate_multiple");
+                if (selected) {
+                    if (CertCompareCertificate(X509_ASN_ENCODING, selected->pCertInfo, current->pCertInfo))
+                        continue;
+                    throw std::runtime_error("errors.fiscal_certificate_multiple");
+                }
                 selected.reset(CertDuplicateCertificateContext(current));
             }
         };

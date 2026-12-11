@@ -125,7 +125,12 @@ namespace nexobar {
                 ticketTaxes.push_back(tax);
             }
             FiscalService fiscal(m_database, m_text);
-            fiscal.recordIssue(business, result.ticket, ticketTaxes, user);
+            if (business.fiscalMode == "NO_VERIFACTU")
+                fiscal.recordIssue(business, result.ticket, ticketTaxes, user);
+            else if (business.fiscalMode == "VERIFACTU")
+                throw HospitalityError("errors.fiscal_verifactu_not_supported");
+            else if (business.fiscalMode != "SIN_VERIFACTU")
+                throw HospitalityError("errors.fiscal_mode_invalid");
             if (sourceList) {
                 auto& list = *sourceList;
                 list.status = ListStatus::Closed;

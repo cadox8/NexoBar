@@ -116,7 +116,7 @@ private:
     std::vector<SettingsActionRowPtr> m_actionRows;
 
     DropdownComponentPtr m_userSelect, m_userRoleSelect, m_roleSelect,
-            m_permissionSelect, m_businessQrSelect;
+            m_permissionSelect, m_businessQrSelect, m_businessFiscalMode;
     InputTextPtr m_userName, m_userPin, m_roleName, m_roleDescription;
     std::vector<nexobar::User> m_users;
     std::vector<nexobar::Role> m_roles;

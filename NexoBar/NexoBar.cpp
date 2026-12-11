@@ -23,6 +23,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -56,29 +58,120 @@ namespace {
         const DWORD length = GetModuleFileNameW(nullptr, executablePath.data(), static_cast<DWORD>(executablePath.size()));
         if (length > 0 && length < executablePath.size())
             return std::filesystem::path(executablePath.data()).parent_path() / L"resources";
+#elif defined(__linux__)
+        std::error_code error;
+        const auto executablePath = std::filesystem::read_symlink("/proc/self/exe", error);
+        if (!error) return executablePath.parent_path() / "resources";
 #endif
         return std::filesystem::current_path() / "resources";
     }
 
-    void configureOptionalBarCertificate(const std::filesystem::path& resources) {
-        nexobar::FiscalService::clearSigning();
-        const auto certificates = resources / "certs";
-        if (!std::filesystem::is_directory(certificates)) return;
-
-        std::vector<std::filesystem::path> bundles;
-        for (const auto& entry: std::filesystem::directory_iterator(certificates)) {
-            if (!entry.is_regular_file()) continue;
-            auto extension = entry.path().extension().string();
-            std::ranges::transform(extension, extension.begin(),
-                                   [](const unsigned char value) { return static_cast<char>(std::tolower(value)); });
-            if (extension == ".p12" || extension == ".pfx") bundles.push_back(entry.path());
+    void ensureFiscalConfiguration(const std::filesystem::path& resources) {
+        const auto configurationPath = resources / "config.json";
+        if (!std::filesystem::exists(configurationPath)) {
+            std::ofstream output(configurationPath, std::ios::binary);
+            if (!output) throw nexobar::HospitalityError("errors.fiscal_config_create");
+#ifdef _WIN32
+            output << "{\n"
+                      "  \"fiscal\": {\n"
+                      "    \"certificate_source\": \"windows_store\",\n"
+                      "    \"certificate_selector\": \"\",\n"
+                      "    \"certificate_file\": \"\",\n"
+                      "    \"certificate_password\": \"\"\n"
+                      "  }\n"
+                      "}\n";
+#else
+            output << "{\n"
+                      "  \"fiscal\": {\n"
+                      "    \"certificate_source\": \"pkcs12\",\n"
+                      "    \"certificate_file\": \"\",\n"
+                      "    \"certificate_password\": \"\"\n"
+                      "  }\n"
+                      "}\n";
+#endif
+            output.close();
+            if (!output) throw nexobar::HospitalityError("errors.fiscal_config_create");
         }
-        nexobar::FiscalService::setCertificateInstalled(!bundles.empty());
-        if (bundles.size() != 1) return;
+    }
 
-        const char* password = std::getenv("NEXOBAR_P12_PASSWORD");
-        if (!password || !*password) return;
-        nexobar::FiscalService::configureSigning(bundles.front(), password, resources / "aeat");
+    void configureFiscalSigning(const std::filesystem::path& resources, const std::string_view mode) {
+        nexobar::FiscalService::clearSigning();
+        if (mode == "SIN_VERIFACTU") return;
+        if (mode == "VERIFACTU") return;
+        if (mode != "NO_VERIFACTU")
+            throw nexobar::HospitalityError("errors.fiscal_mode_invalid");
+
+        const auto configurationPath = resources / "config.json";
+        std::ifstream input(configurationPath);
+        if (!input) throw nexobar::HospitalityError("errors.fiscal_config_open");
+        nlohmann::json configuration;
+        try {
+            input >> configuration;
+        } catch (const nlohmann::json::exception&) {
+            throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+        }
+        if (!configuration.is_object())
+            throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+        const auto fiscal = configuration.find("fiscal");
+        if (fiscal == configuration.end()) return;
+        if (!fiscal->is_object())
+            throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+
+        std::string certificateSource;
+        const auto source = fiscal->find("certificate_source");
+        if (source != fiscal->end()) {
+            if (!source->is_string()) throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+            certificateSource = source->get<std::string>();
+        }
+        const auto certificate = fiscal->find("certificate_file");
+        if (certificateSource.empty() && certificate != fiscal->end() &&
+            certificate->is_string() && !certificate->get<std::string>().empty())
+            certificateSource = "pkcs12";
+#ifdef _WIN32
+        if (certificateSource.empty()) certificateSource = "windows_store";
+#else
+        if (certificateSource.empty()) certificateSource = "pkcs12";
+#endif
+        if (certificateSource == "windows_store") {
+#ifdef _WIN32
+            std::string selector;
+            const auto selectorNode = fiscal->find("certificate_selector");
+            if (selectorNode != fiscal->end()) {
+                if (!selectorNode->is_string()) throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+                selector = selectorNode->get<std::string>();
+            }
+            nexobar::FiscalService::configureSigningFromSystemStore(std::move(selector), resources / "aeat");
+            return;
+#else
+            throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+#endif
+        }
+        if (certificateSource != "pkcs12")
+            throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+
+        const auto password = fiscal->find("certificate_password");
+        if (certificate == fiscal->end() && password == fiscal->end()) return;
+        if (certificate == fiscal->end() || !certificate->is_string() ||
+            password == fiscal->end() || !password->is_string())
+            throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+
+        const auto certificateText = certificate->get<std::string>();
+        const auto certificatePassword = password->get<std::string>();
+        if (certificateText.empty() && certificatePassword.empty()) return;
+        if (certificateText.empty())
+            throw nexobar::HospitalityError("errors.fiscal_config_invalid");
+        if (certificatePassword.empty())
+            throw nexobar::HospitalityError("errors.fiscal_certificate_password_missing");
+        std::u8string certificateUtf8;
+        certificateUtf8.reserve(certificateText.size());
+        for (const unsigned char character : certificateText)
+            certificateUtf8.push_back(static_cast<char8_t>(character));
+        auto certificatePath = std::filesystem::path(std::move(certificateUtf8));
+        if (certificatePath.is_relative())
+            certificatePath = configurationPath.parent_path() / certificatePath;
+        nexobar::FiscalService::setCertificateInstalled(true);
+        nexobar::FiscalService::configureSigning(
+            std::move(certificatePath), certificatePassword, resources / "aeat");
     }
 }
 
@@ -147,7 +240,8 @@ void NexoBar::run() {
         const auto frameStart = std::chrono::steady_clock::now();
         const float deltaSeconds = std::chrono::duration<float>(frameStart - previousFrameStart).count();
         previousFrameStart = frameStart;
-        if (frameStart >= nextFiscalSummary && m_database && m_businessConfigured) {
+        if (frameStart >= nextFiscalSummary && m_database && m_businessConfigured &&
+            m_business.fiscalMode == "NO_VERIFACTU") {
             try {
                 nexobar::FiscalService fiscal(*m_database, [this](const std::string_view key) { return text(key); });
                 fiscal.recordEvent(m_business, "10", m_currentUserId, "Resumen periódico de seis horas");
@@ -263,6 +357,15 @@ void NexoBar::init() {
         return;
     }
 
+    const auto resources = executableResourceDirectory();
+    try {
+        ensureFiscalConfiguration(resources);
+    } catch (const std::exception& error) {
+        NEXO_ERROR(LogModule::Core) << "Can not create fiscal configuration: " << error.what();
+        addStartupError(userError(error, "errors.fiscal_config_create"));
+        return;
+    }
+
     try {
         m_database = nexobar::openHospitalityDatabase(
             "nexobar.db", [this](const std::string_view key) { return m_i18n->get(key); });
@@ -290,24 +393,32 @@ void NexoBar::init() {
         return;
     }
 
-    m_business = *business;
-    m_businessConfigured = true;
-    nexobar::FiscalService fiscal(*m_database, [this](const std::string_view key) { return text(key); });
     try {
-        configureOptionalBarCertificate(executableResourceDirectory());
+        configureFiscalSigning(resources, business->fiscalMode);
     } catch (const std::exception& error) {
-        nexobar::FiscalService::clearSigning();
-        NEXO_WARN(LogModule::Core) << "The optional bar certificate could not be configured: " << error.what();
+        NEXO_ERROR(LogModule::Core) << "Can not configure fiscal mode: " << error.what();
+        addStartupError(userError(error, "errors.fiscal_config_invalid"));
+        return;
     }
 
-    fiscal.recordEvent(m_business, "01", std::nullopt, "Inicio de NexoBar en modo NO VERI*FACTU");
-    fiscal.recordEvent(m_business, "03", std::nullopt);
-    const auto fiscalIntegrity = fiscal.verifyChain();
-    if (!fiscalIntegrity.valid) {
-        fiscal.recordEvent(m_business, "04", std::nullopt, fiscalIntegrity.error);
-        throw nexobar::HospitalityError("errors.fiscal_chain_invalid");
+    if (business->fiscalMode == "NO_VERIFACTU" && !nexobar::FiscalService::signingConfigured()) {
+        addStartupError(text("errors.fiscal_certificate_missing"));
+        return;
     }
-    fiscal.recordEvent(m_business, "05", std::nullopt);
+
+    m_business = *business;
+    m_businessConfigured = true;
+    if (m_business.fiscalMode == "NO_VERIFACTU") {
+        nexobar::FiscalService fiscal(*m_database, [this](const std::string_view key) { return text(key); });
+        fiscal.recordEvent(m_business, "01", std::nullopt, "Inicio de NexoBar en modo NO VERI*FACTU");
+        fiscal.recordEvent(m_business, "03", std::nullopt);
+        const auto fiscalIntegrity = fiscal.verifyChain();
+        if (!fiscalIntegrity.valid) {
+            fiscal.recordEvent(m_business, "04", std::nullopt, fiscalIntegrity.error);
+            throw nexobar::HospitalityError("errors.fiscal_chain_invalid");
+        }
+        fiscal.recordEvent(m_business, "05", std::nullopt);
+    }
 
     const License::LicenseType type = license.validate(business->license);
     if (type == License::LicenseType::Invalid) {
@@ -317,7 +428,7 @@ void NexoBar::init() {
 }
 
 void NexoBar::shutdown() {
-    if (m_database && m_businessConfigured) {
+    if (m_database && m_businessConfigured && m_business.fiscalMode == "NO_VERIFACTU") {
         try {
             nexobar::FiscalService fiscal(*m_database, [this](const std::string_view key) { return text(key); });
             fiscal.recordEvent(m_business, "10", m_currentUserId, "Resumen previo al cierre");

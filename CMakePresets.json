@@ -31,11 +31,23 @@
       "displayName": "Local Debug",
       "binaryDir": "${sourceDir}/build/dev",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "release-windows-signed",
+      "inherits": "ci-windows",
+      "displayName": "Windows Release (Authenticode)",
+      "binaryDir": "${sourceDir}/build/release-windows-signed",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "NEXOBAR_CODESIGN_THUMBPRINT": "$env{NEXOBAR_CODESIGN_THUMBPRINT}",
+        "NEXOBAR_REQUIRE_CODESIGN": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "ci-windows", "configurePreset": "ci-windows", "jobs": 4 },
     { "name": "ci-linux", "configurePreset": "ci-linux", "jobs": 4 },
-    { "name": "dev", "configurePreset": "dev", "jobs": 4 }
+    { "name": "dev", "configurePreset": "dev", "jobs": 4 },
+    { "name": "release-windows-signed", "configurePreset": "release-windows-signed", "jobs": 4 }
   ]
 }

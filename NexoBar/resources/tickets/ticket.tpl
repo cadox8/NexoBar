@@ -1,3 +1,4 @@
+{{ticket.qr}}
 {{BUSINESS_NAME}}
 {{business.legal_name}}
 {{business.tax_id}}
@@ -13,5 +14,4 @@
 {{/each}}{{separator}}
 {{receipt.total_label}}: {{ticket.total}}
 
-{{ticket.qr}}
 {{ticket.footer}}

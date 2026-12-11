@@ -42,6 +42,20 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
         ftxui::component
 )
 
+if (WIN32 AND NEXOBAR_CODESIGN_THUMBPRINT)
+    if (NOT NEXOBAR_SIGNTOOL)
+        message(FATAL_ERROR "Configure NexoBar's Windows code-signing certificate before building Management")
+    endif ()
+    add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+            COMMAND "${NEXOBAR_SIGNTOOL}" sign /s My
+                    /sha1 "${NEXOBAR_CODESIGN_THUMBPRINT}" /fd SHA256
+                    /tr "http://timestamp.digicert.com" /td SHA256
+                    "$<TARGET_FILE:${PROJECT_NAME}>"
+            COMMAND "${NEXOBAR_SIGNTOOL}" verify /pa /v "$<TARGET_FILE:${PROJECT_NAME}>"
+            COMMENT "Signing and verifying Management with Authenticode"
+            VERBATIM)
+endif ()
+
 if (MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE /W4 /permissive- /utf-8)
 else ()

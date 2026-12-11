@@ -17,6 +17,8 @@ namespace nexobar {
     /// XAdES-EPES enveloped signatures following the AEAT SIF profile v0.1.5.
     class PLATFORM_API XadesSigner {
     public:
+        static void validatePkcs12(const std::filesystem::path& pkcs12Path,
+                                   std::string_view password);
         static XadesResult sign(std::string_view xml,
                                 const std::filesystem::path& pkcs12Path,
                                 std::string_view password,

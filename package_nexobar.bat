@@ -6,11 +6,13 @@ set "BUILD_DIR=%~1"
 if not defined BUILD_DIR set "BUILD_DIR=%PROJECT_DIR%cmake-build-release"
 
 for %%I in ("%BUILD_DIR%") do set "BUILD_DIR=%%~fI"
-set "OUTPUT_DIR=%PROJECT_DIR%dist\nexobar"
+set "OUTPUT_DIR=%~2"
+if not defined OUTPUT_DIR set "OUTPUT_DIR=%PROJECT_DIR%dist\nexobar"
+for %%I in ("%OUTPUT_DIR%") do set "OUTPUT_DIR=%%~fI"
 
 if not exist "%BUILD_DIR%\cmake_install.cmake" (
     echo ERROR: Release directory not found or not configured: "%BUILD_DIR%"
-    echo Usage: %~nx0 [release-build-directory]
+    echo Usage: %~nx0 [release-build-directory] [output-directory]
     exit /b 1
 )
 

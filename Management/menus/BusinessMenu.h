@@ -29,6 +29,13 @@ private:
     std::array<std::string, 11> labels_;
     std::vector<ftxui::Component> inputs_;
     std::vector<ftxui::Component> fieldCells_;
+    std::vector<std::string> fiscalModeOptions_{
+        "SIN_VERIFACTU - no fiscal records (only if exempt)",
+        "NO_VERIFACTU - signed local records",
+        "VERIFACTU - direct AEAT submission (not yet enabled)"
+    };
+    int selectedFiscalMode_ = 1;
+    ftxui::Component fiscalModeMenu_;
     ftxui::Component component_;
     std::string feedback_;
     ftxui::Color feedbackColor_ = ftxui::Color::Red;

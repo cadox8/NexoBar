@@ -258,8 +258,10 @@ void OpenTabsPopupScreen::printSelected() {
             templatePath.string(), sale.ticket, sale.lines,
             app->business().tradeName.empty() ? app->business().legalName : app->business().tradeName,
             *app->i18n(), {}, PrinterDiagnostics::detectedReceiptLayout());
-        if (!result.printed)
+        if (!result.printed) {
             NEXO_ERROR(LogModule::Printer) << "Ticket print failed: " << result.error;
+            m_error = result.error;
+        } else m_error.clear();
         reload();
         if (m_accounts.empty()) close();
     } catch (const std::exception& error) {

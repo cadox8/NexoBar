@@ -494,7 +494,7 @@ void SettingsWorkspaceScreen::updatePermission(const bool assign) {
 
 void SettingsWorkspaceScreen::buildBusiness() {
     NexoBarImp app;
-    const auto& business = app->business();
+    const auto business = app->database()->query<nexobar::Business>().first().value_or(app->business());
     const std::vector<std::pair<std::string, std::string> > values = {
         {app->text("settings.field_legal_name"), business.legalName},
         {app->text("settings.field_trade_name"), business.tradeName},
@@ -512,17 +512,22 @@ void SettingsWorkspaceScreen::buildBusiness() {
         addLabel(label);
         addField(label, value);
     }
-    const bool qrForced = nexobar::FiscalService::certificateInstalled();
+    addLabel(app->text("settings.field_fiscal_mode"));
+    m_businessFiscalMode = addDropdown();
+    m_businessFiscalMode->setOptions({
+        {app->text("settings.fiscal_mode_sin"), "SIN_VERIFACTU"},
+        {app->text("settings.fiscal_mode_no"), "NO_VERIFACTU"},
+        {app->text("settings.fiscal_mode_veri"), "VERIFACTU"}
+    });
+    for (std::size_t index = 0; index < m_businessFiscalMode->options.size(); ++index) {
+        if (m_businessFiscalMode->options[index].value == business.fiscalMode) {
+            m_businessFiscalMode->select(static_cast<int>(index));
+            break;
+        }
+    }
+    addLabel(app->text("settings.fiscal_mode_warning"), 42.f);
     addLabel(app->text("settings.field_qr"));
-    m_businessQrSelect = addDropdown();
-    m_businessQrSelect->setOptions({
-        {app->text("settings.qr_enabled"), "1"},
-        {app->text("settings.qr_disabled"), "0"}
-    }, false);
-    m_businessQrSelect->select(qrForced || business.qrEnabled ? 0 : 1);
-    m_businessQrSelect->enabled = !qrForced;
-    addLabel(app->text(qrForced ? "settings.qr_forced_certificate"
-                                : "settings.qr_optional_help"), 42.f);
+    addLabel(app->text("settings.qr_always_required"), 42.f);
     addActions({}, {{app->text("settings.save_configuration"), [this] { saveBusiness(); }}});
 }
 
@@ -531,6 +536,9 @@ void SettingsWorkspaceScreen::saveBusiness() {
     try {
         if (m_fields.size() != 11)
             throw nexobar::HospitalityError("settings.business_form_incomplete");
+        if (!m_businessFiscalMode || !m_businessFiscalMode->selected())
+            throw nexobar::HospitalityError("settings.business_form_incomplete");
+        const auto activeMode = app->business().fiscalMode;
         auto value = app->business();
         value.legalName = m_fields[0]->text;
         value.tradeName = m_fields[1]->text;
@@ -547,13 +555,14 @@ void SettingsWorkspaceScreen::saveBusiness() {
                           ? std::nullopt
                           : std::optional<std::string>{m_fields[9]->text};
         value.license = m_fields[10]->text;
-        if (!nexobar::FiscalService::certificateInstalled() && m_businessQrSelect &&
-            m_businessQrSelect->selected())
-            value.qrEnabled = m_businessQrSelect->selected()->value == "1";
+        value.qrEnabled = true;
+        value.fiscalMode = m_businessFiscalMode->selected()->value;
         if (!app->database()->update(value))
             value.id = app->database()->insert(value);
+        const bool modeChanged = value.fiscalMode != activeMode;
+        if (modeChanged) value.fiscalMode = activeMode;
         app->setBusiness(value);
-        setStatus(app->text("settings.business_saved"));
+        setStatus(app->text(modeChanged ? "settings.fiscal_mode_restart" : "settings.business_saved"));
     } catch (const std::exception& error) {
         setStatus(app->userError(error), true);
     }

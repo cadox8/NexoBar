@@ -105,6 +105,7 @@ TicketTemplateBlockEditor::TicketTemplateBlockEditor(const Kind kind) : m_kind(k
         return;
     }
     m_blocks = {
+        {"qr", "ticket_placeholders.ticket_qr", "{{ticket.qr}}", "{{ticket.qr}}\n", false},
         {"business", "template_blocks.business", "{{business.*}}",
          "{{BUSINESS_NAME}}\n{{business.legal_name}}\n{{business.tax_id}}\n{{business.address}}\n"
          "{{business.postal_code}} {{business.city}}\n{{business.phone}}\n{{business.email}}\n", true},
@@ -183,8 +184,18 @@ void TicketTemplateBlockEditor::load(const std::string& source) {
             break;
         position = next;
     }
-    if (!loaded.empty())
+    if (!loaded.empty()) {
+        const auto qr = std::ranges::find(loaded, std::string("qr"), &Block::id);
+        if (qr == loaded.end())
+            loaded.insert(loaded.begin(), knownBlocks.front());
+        else if (qr != loaded.begin()) {
+            auto block = *qr;
+            loaded.erase(qr);
+            block.sameRowWithPrevious = false;
+            loaded.insert(loaded.begin(), std::move(block));
+        }
         m_blocks = std::move(loaded);
+    }
     clampScroll();
 }
 
@@ -317,7 +328,8 @@ void TicketTemplateBlockEditor::update(float) {
         if (index >= m_blocks.size()) return;
         const Rectangle area = rowArea(false, index);
         if (pointer.x < area.x + 38.f) {
-            if (pointer.y < area.y + area.height * .5f && index > 0)
+            if (!m_blocks[index].removable) return;
+            if (pointer.y < area.y + area.height * .5f && index > 1)
                 std::swap(m_blocks[index], m_blocks[index - 1]);
             else if (pointer.y >= area.y + area.height * .5f && index + 1 < m_blocks.size())
                 std::swap(m_blocks[index], m_blocks[index + 1]);
@@ -325,7 +337,7 @@ void TicketTemplateBlockEditor::update(float) {
         } else if (pointer.x > area.x + area.width - 44.f && m_blocks[index].removable) {
             m_blocks.erase(m_blocks.begin() + static_cast<std::ptrdiff_t>(index));
             if (!m_blocks.empty()) m_blocks.front().sameRowWithPrevious = false;
-        } else if (pointer.x > area.x + area.width - 80.f && index > 0) {
+        } else if (pointer.x > area.x + area.width - 80.f && index > 0 && m_blocks[index].removable) {
             m_blocks[index].sameRowWithPrevious = !m_blocks[index].sameRowWithPrevious;
         }
         clampScroll();

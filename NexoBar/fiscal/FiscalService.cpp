@@ -16,6 +16,10 @@
 #include <sstream>
 #include <stdexcept>
 #include <mutex>
+#ifdef _WIN32
+#define NOMINMAX
+#include <Windows.h>
+#endif
 
 namespace nexobar {
     namespace {
@@ -23,6 +27,8 @@ namespace nexobar {
             std::filesystem::path path;
             std::string password;
             std::filesystem::path schemaDirectory;
+            bool systemStore = false;
+            std::string certificateSelector;
         };
 
         std::mutex signingMutex;
@@ -44,6 +50,37 @@ namespace nexobar {
 
         Date invoiceDate(const Ticket& ticket) {
             return AppTime::toLocal(ticket.issuedAt).local_time().date();
+        }
+
+        Date eventDate(const FiscalEvent& event) {
+            return AppTime::toLocal(event.generatedAt).local_time().date();
+        }
+
+        Date recordExportDate(const FiscalRecord& record) {
+            return record.type == FiscalRecordType::Cancellation
+                       ? AppTime::toLocal(record.generatedAt).local_time().date()
+                       : record.invoiceDate;
+        }
+
+        std::filesystem::path executableDirectory() {
+#ifdef _WIN32
+            std::vector<wchar_t> path(32768);
+            const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+            if (length > 0 && length < path.size())
+                return std::filesystem::path(path.data()).parent_path();
+#elif defined(__linux__)
+            std::error_code error;
+            const auto path = std::filesystem::read_symlink("/proc/self/exe", error);
+            if (!error) return path.parent_path();
+#endif
+            return std::filesystem::current_path();
+        }
+
+        std::string withoutXmlDeclaration(const std::string& xml) {
+            if (!xml.starts_with("<?xml")) return xml;
+            const auto end = xml.find("?>");
+            if (end == std::string::npos) throw HospitalityError("errors.fiscal_schema_invalid");
+            return xml.substr(end + 2);
         }
 
         std::string amount(const Cents value) {
@@ -152,6 +189,13 @@ namespace nexobar {
             std::string error;
             if (!XadesSigner::validateSchema(xml, schema, error)) throw HospitalityError(error);
         }
+
+        XadesResult signXml(const std::string_view xml, const SigningConfiguration& configuration,
+                            const std::string_view timestamp) {
+            if (configuration.systemStore)
+                return XadesSigner::signSystem(xml, configuration.certificateSelector, timestamp);
+            return XadesSigner::sign(xml, configuration.path, configuration.password, timestamp);
+        }
     }
 
     void FiscalService::configureSigning(std::filesystem::path pkcs12Path, std::string password,
@@ -160,14 +204,31 @@ namespace nexobar {
             throw HospitalityError("errors.fiscal_certificate_open");
         if (password.empty()) throw HospitalityError("errors.fiscal_certificate_password_missing");
         if (!std::filesystem::is_regular_file(schemaDirectory / "SuministroInformacion.xsd") ||
+            !std::filesystem::is_regular_file(schemaDirectory / "SuministroLR.xsd") ||
             !std::filesystem::is_regular_file(schemaDirectory / "EventosSIF.xsd") ||
             !std::filesystem::is_regular_file(schemaDirectory / "xmldsig-core-schema.xsd"))
             throw HospitalityError("errors.fiscal_schema_missing");
+        XadesSigner::validatePkcs12(pkcs12Path, password);
         std::lock_guard lock(signingMutex);
         certificateInstalledFlag = true;
         signingConfiguration = SigningConfiguration{
             std::move(pkcs12Path), std::move(password),
-            std::move(schemaDirectory)
+            std::move(schemaDirectory), false, {}
+        };
+    }
+
+    void FiscalService::configureSigningFromSystemStore(std::string certificateSelector,
+                                                        std::filesystem::path schemaDirectory) {
+        if (!std::filesystem::is_regular_file(schemaDirectory / "SuministroInformacion.xsd") ||
+            !std::filesystem::is_regular_file(schemaDirectory / "SuministroLR.xsd") ||
+            !std::filesystem::is_regular_file(schemaDirectory / "EventosSIF.xsd") ||
+            !std::filesystem::is_regular_file(schemaDirectory / "xmldsig-core-schema.xsd"))
+            throw HospitalityError("errors.fiscal_schema_missing");
+        XadesSigner::signSystem("<FiscalConfigurationCheck/>", certificateSelector, generatedTimestamp());
+        std::lock_guard lock(signingMutex);
+        certificateInstalledFlag = true;
+        signingConfiguration = SigningConfiguration{
+            {}, {}, std::move(schemaDirectory), true, std::move(certificateSelector)
         };
     }
 
@@ -206,11 +267,17 @@ namespace nexobar {
     }
 
     std::string FiscalService::qrUrl(const Ticket& ticket) {
-        return "https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQR?nif=" + urlEncode(ticket.issuerNif) + "&numserie=" + urlEncode(ticket.fullNumber) + "&fecha=" + fiscalDate(invoiceDate(ticket)) + "&importe=" + amount(ticket.total);
+        return "https://www2.agenciatributaria.gob.es/wlpl/TIKE-CONT/ValidarQRNoVerifactu?nif=" + urlEncode(ticket.issuerNif) + "&numserie=" + urlEncode(ticket.fullNumber) + "&fecha=" + fiscalDate(invoiceDate(ticket)) + "&importe=" + amount(ticket.total);
     }
 
     FiscalRecord FiscalService::recordIssue(const Business& business, const Ticket& ticket,
                                             const std::vector<TicketTax>& taxes, const UserId user) {
+        if (business.fiscalMode == "SIN_VERIFACTU")
+            throw HospitalityError("errors.fiscal_mode_no_records");
+        if (business.fiscalMode == "VERIFACTU")
+            throw HospitalityError("errors.fiscal_verifactu_not_supported");
+        if (business.fiscalMode != "NO_VERIFACTU")
+            throw HospitalityError("errors.fiscal_mode_invalid");
         if (m_database.count<FiscalRecord>(Nearon::col<&FiscalRecord::ticketId> == ticket.id &&
                                            Nearon::col<&FiscalRecord::type> == FiscalRecordType::Issue) != 0)
             throw HospitalityError("errors.fiscal_issue_exists");
@@ -219,6 +286,10 @@ namespace nexobar {
 
     FiscalRecord FiscalService::cancel(const Business& business, const TicketId ticketId,
                                        const UserId user, std::string reason) {
+        if (business.fiscalMode == "SIN_VERIFACTU")
+            throw HospitalityError("errors.fiscal_mode_no_records");
+        if (business.fiscalMode == "VERIFACTU")
+            throw HospitalityError("errors.fiscal_verifactu_not_supported");
         if (reason.empty()) throw HospitalityError("errors.cancellation_reason_required");
         return m_database.transaction([&] {
             const Ticket ticket = m_database.get<Ticket>(ticketId);
@@ -325,18 +396,11 @@ namespace nexobar {
         record.payload = xml.str();
         if (const auto configuration = signing()) {
             validateXml(record.payload, configuration->schemaDirectory / "SuministroInformacion.xsd");
-            try {
-                const auto signedRecord = XadesSigner::sign(
-                    record.payload, configuration->path, configuration->password, timestamp);
-                validateXml(signedRecord.xml, configuration->schemaDirectory / "SuministroInformacion.xsd");
-                record.payload = signedRecord.xml;
-                record.signature.assign(signedRecord.signatureXml.begin(), signedRecord.signatureXml.end());
-                record.signatureFormat = "XAdES-EPES Enveloped RSA-SHA256";
-            } catch (const std::exception&) {
-                // A missing, unreadable, expired, or otherwise unusable optional
-                // bar certificate must not prevent ordinary POS operation.
-                clearSigning();
-            }
+            const auto signedRecord = signXml(record.payload, *configuration, timestamp);
+            validateXml(signedRecord.xml, configuration->schemaDirectory / "SuministroInformacion.xsd");
+            record.payload = signedRecord.xml;
+            record.signature.assign(signedRecord.signatureXml.begin(), signedRecord.signatureXml.end());
+            record.signatureFormat = "XAdES-EPES Enveloped RSA-SHA256";
         }
         record.id = m_database.insert(record);
         return record;
@@ -483,7 +547,8 @@ namespace nexobar {
             Cents taxTotal = 0;
             Cents grandTotal = 0;
             for (const auto& record: m_database.query<FiscalRecord>().orderBy(Nearon::col<&FiscalRecord::id>.asc()).all()) {
-                if (record.invoiceDate < startDate || record.invoiceDate > endDate) continue;
+                const auto exportDate = recordExportDate(record);
+                if (exportDate < startDate || exportDate > endDate) continue;
                 exported.push_back(record);
                 if (record.type == FiscalRecordType::Issue) {
                     ++issueCount;
@@ -510,6 +575,34 @@ namespace nexobar {
                     << element("NumeroDeRegistrosFacturacionAnulacionExportados", std::to_string(cancellationCount))
                     << element("RegistrosFacturacionExportadosDejanDeConservarse", "N")
                     << "</ExportacionRegFacturacionPeriodo></DatosPropiosEvento>";
+        } else if (event.eventCode == "09" && details.find('/') != std::string::npos) {
+            const auto separator = details.find('/');
+            const auto startDate = boost::gregorian::from_simple_string(details.substr(0, separator));
+            const auto endDate = boost::gregorian::from_simple_string(details.substr(separator + 1));
+            std::vector<FiscalEvent> exported;
+            for (const auto& existing: m_database.query<FiscalEvent>().orderBy(
+                     Nearon::col<&FiscalEvent::id>.asc()).all()) {
+                const auto date = eventDate(existing);
+                if (date >= startDate && date <= endDate) exported.push_back(existing);
+            }
+            if (exported.empty()) throw HospitalityError("errors.fiscal_export_empty");
+            const auto eventIdentity = [](const FiscalEvent& value) {
+                return element("TipoEvento", value.eventCode) +
+                       element("FechaHoraHusoEvento", xmlValue(value.payload, "FechaHoraHusoGenEvento")) +
+                       element("HuellaEvento", value.hash);
+            };
+            const std::string offset = timestamp.substr(timestamp.size() - 6);
+            xml << "<DatosPropiosEvento><ExportacionRegEventoPeriodo>"
+                    << element("FechaHoraHusoInicioPeriodoExport",
+                               boost::gregorian::to_iso_extended_string(startDate) + "T00:00:00" + offset)
+                    << element("FechaHoraHusoFinPeriodoExport",
+                               boost::gregorian::to_iso_extended_string(endDate) + "T23:59:59" + offset)
+                    << "<RegistroEventoInicialPeriodo>" << eventIdentity(exported.front())
+                    << "</RegistroEventoInicialPeriodo><RegistroEventoFinalPeriodo>"
+                    << eventIdentity(exported.back()) << "</RegistroEventoFinalPeriodo>"
+                    << element("NumeroDeRegEventoExportados", std::to_string(exported.size()))
+                    << element("RegEventoExportadosDejanDeConservarse", "N")
+                    << "</ExportacionRegEventoPeriodo></DatosPropiosEvento>";
         } else if (event.eventCode == "10") {
             std::map<std::string, std::size_t> eventCounts;
             std::optional<Timestamp> periodStart;
@@ -570,16 +663,11 @@ namespace nexobar {
                 << "</Evento></RegistroEvento><!--canonical:" << canonical << "-->";
         event.payload = xml.str();
         if (const auto configuration = signing()) {
-            try {
-                const auto signedEvent = XadesSigner::sign(
-                    event.payload, configuration->path, configuration->password, timestamp);
-                validateXml(signedEvent.xml, configuration->schemaDirectory / "EventosSIF.xsd");
-                event.payload = signedEvent.xml;
-                event.signature.assign(signedEvent.signatureXml.begin(), signedEvent.signatureXml.end());
-                event.signatureFormat = "XAdES-EPES Enveloped RSA-SHA256";
-            } catch (const std::exception&) {
-                clearSigning();
-            }
+            const auto signedEvent = signXml(event.payload, *configuration, timestamp);
+            validateXml(signedEvent.xml, configuration->schemaDirectory / "EventosSIF.xsd");
+            event.payload = signedEvent.xml;
+            event.signature.assign(signedEvent.signatureXml.begin(), signedEvent.signatureXml.end());
+            event.signatureFormat = "XAdES-EPES Enveloped RSA-SHA256";
         }
         event.id = m_database.insert(event);
         return event;
@@ -596,18 +684,44 @@ namespace nexobar {
         if (!verification.valid && verification.error == "errors.fiscal_signature_missing")
             throw HospitalityError("errors.fiscal_signature_missing");
         if (!verification.valid) throw HospitalityError("errors.fiscal_chain_invalid");
+        if (xmlExport) {
+            const auto eventVerification = verifyEventChain(true);
+            if (!eventVerification.valid)
+                throw HospitalityError(eventVerification.error == "errors.fiscal_signature_missing"
+                                           ? "errors.fiscal_signature_missing"
+                                           : "errors.fiscal_event_chain_invalid");
+        }
         const auto records = m_database.query<FiscalRecord>().orderBy(Nearon::col<&FiscalRecord::id>.asc()).all();
+        const auto events = m_database.query<FiscalEvent>().orderBy(Nearon::col<&FiscalEvent::id>.asc()).all();
+        const auto inPeriod = [&](const FiscalRecord& record) {
+            const auto date = recordExportDate(record);
+            return date >= from && date <= through;
+        };
         if (xmlExport && std::ranges::any_of(records, [&](const FiscalRecord& record) {
-            return record.invoiceDate >= from && record.invoiceDate <= through && record.signature.empty();
+            return inPeriod(record) && record.signature.empty();
         }))
             throw HospitalityError("errors.fiscal_signature_missing");
-        const auto directory = root / (boost::gregorian::to_iso_string(from) + "_" + boost::gregorian::to_iso_string(through));
+        if (std::ranges::none_of(records, [&](const FiscalRecord& record) {
+            return inPeriod(record);
+        })) throw HospitalityError("errors.fiscal_export_empty");
+        const auto outputRoot = root.empty() ? executableDirectory() / "exports" : root;
+        const auto year = boost::gregorian::to_iso_string(from).substr(0, 4);
+        std::ostringstream month;
+        month << std::setfill('0') << std::setw(2) << static_cast<int>(from.month());
+        const auto directory = outputRoot / year / month.str();
+        const auto periodFileName = from == through
+            ? boost::gregorian::to_iso_string(from)
+            : boost::gregorian::to_iso_string(from) + "_" + boost::gregorian::to_iso_string(through);
         std::filesystem::create_directories(directory);
         nlohmann::json json = nlohmann::json::array();
+        nlohmann::json eventJson = nlohmann::json::array();
+        std::vector<FiscalRecord> exportedRecords;
         std::size_t count = 0;
+        std::size_t eventCount = 0;
         for (const auto& record: records) {
-            if (record.invoiceDate < from || record.invoiceDate > through) continue;
+            if (!inPeriod(record)) continue;
             ++count;
+            exportedRecords.push_back(record);
             if (format == FiscalExportFormat::Xml) {
                 const auto path = directory / (std::to_string(record.id.get()) + "_" +
                                                (record.type == FiscalRecordType::Issue ? "alta.xml" : "anulacion.xml"));
@@ -618,21 +732,80 @@ namespace nexobar {
                 json.push_back({
                     {"id", record.id.get()}, {"tipo", record.type == FiscalRecordType::Issue ? "ALTA" : "ANULACION"},
                     {"factura", record.invoiceNumber}, {"fecha_factura", boost::gregorian::to_iso_extended_string(record.invoiceDate)},
+                    {"fecha_registro", boost::posix_time::to_iso_extended_string(record.generatedAt)},
                     {"nif_emisor", record.issuerNif}, {"huella_anterior", record.previousHash.value_or("")},
                     {"huella", record.hash}, {"algoritmo", record.hashAlgorithm}, {"xml", record.payload}
                 });
             }
         }
+        if (xmlExport) {
+            const auto business = m_database.query<Business>().first();
+            if (!business || business->legalName.empty() || business->nif.empty())
+                throw HospitalityError("errors.fiscal_business_data_missing");
+            constexpr std::size_t maxRecordsPerRequest = 1000;
+            for (std::size_t offset = 0, batch = 1; offset < exportedRecords.size();
+                 offset += maxRecordsPerRequest, ++batch) {
+                const auto end = std::min(offset + maxRecordsPerRequest, exportedRecords.size());
+                std::ostringstream xml;
+                xml << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    << "<sfLR:RegFactuSistemaFacturacion xmlns:sfLR=\"https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws/SuministroLR.xsd\" xmlns:sf=\"https://www2.agenciatributaria.gob.es/static_files/common/internet/dep/aplicaciones/es/aeat/tike/cont/ws/SuministroInformacion.xsd\">"
+                    << "<sfLR:Cabecera><sf:ObligadoEmision>" << element("sf:NombreRazon", business->legalName)
+                    << element("sf:NIF", business->nif)
+                    << "</sf:ObligadoEmision></sfLR:Cabecera>";
+                for (std::size_t i = offset; i < end; ++i)
+                    xml << "<sfLR:RegistroFactura>" << withoutXmlDeclaration(exportedRecords[i].payload)
+                        << "</sfLR:RegistroFactura>";
+                xml << "</sfLR:RegFactuSistemaFacturacion>";
+                const auto body = xml.str();
+                const auto configuration = signing();
+                if (!configuration) throw HospitalityError("errors.fiscal_certificate_missing");
+                validateXml(body, configuration->schemaDirectory / "SuministroLR.xsd");
+                std::ostringstream filename;
+                filename << "RegFactuSistemaFacturacion_" << periodFileName << '_'
+                         << std::setfill('0') << std::setw(3) << batch << ".xml";
+                std::ofstream output(directory / filename.str(), std::ios::binary | std::ios::trunc);
+                output.exceptions(std::ios::failbit | std::ios::badbit);
+                output << body;
+            }
+        }
+        for (const auto& event: events) {
+            const auto date = eventDate(event);
+            if (date < from || date > through) continue;
+            ++eventCount;
+            if (format == FiscalExportFormat::Xml) {
+                const auto path = directory / (std::to_string(event.id.get()) + "_evento.xml");
+                std::ofstream output(path, std::ios::binary | std::ios::trunc);
+                output.exceptions(std::ios::failbit | std::ios::badbit);
+                output << event.payload;
+            } else {
+                eventJson.push_back({
+                    {"id", event.id.get()}, {"tipo_evento", event.eventCode},
+                    {"fecha_generacion", boost::posix_time::to_iso_extended_string(event.generatedAt)},
+                    {"huella_anterior", event.previousHash.value_or("")}, {"huella", event.hash},
+                    {"algoritmo", event.hashAlgorithm}, {"xml", event.payload}
+                });
+            }
+        }
         if (format == FiscalExportFormat::Json) {
-            const auto path = directory / "registros_fiscales.json";
+            const auto path = directory / ("registros_fiscales_" + periodFileName + ".json");
             std::ofstream output(path, std::ios::binary | std::ios::trunc);
             output.exceptions(std::ios::failbit | std::ios::badbit);
             output << std::setw(2) << json;
+            const auto eventPath = directory / ("registros_eventos_" + periodFileName + ".json");
+            std::ofstream eventOutput(eventPath, std::ios::binary | std::ios::trunc);
+            eventOutput.exceptions(std::ios::failbit | std::ios::badbit);
+            eventOutput << std::setw(2) << eventJson;
         }
         if (count == 0) throw HospitalityError("errors.fiscal_export_empty");
         if (const auto business = m_database.query<Business>().first())
             recordEvent(*business, "08", std::nullopt,
                         boost::gregorian::to_iso_extended_string(from) + "/" + boost::gregorian::to_iso_extended_string(through));
+        if (eventCount != 0) {
+            if (const auto business = m_database.query<Business>().first())
+                recordEvent(*business, "09", std::nullopt,
+                            boost::gregorian::to_iso_extended_string(from) + "/" +
+                                boost::gregorian::to_iso_extended_string(through));
+        }
         return directory;
     }
 

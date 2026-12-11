@@ -42,3 +42,12 @@ add_subdirectory(NexoBar)
 
 # Debug
 add_subdirectory(Management)
+
+if (WIN32)
+    add_custom_target(package_release
+            COMMAND "${CMAKE_SOURCE_DIR}/scripts/package_release.bat" "${CMAKE_BINARY_DIR}"
+            DEPENDS NexoBar Management
+            USES_TERMINAL
+            VERBATIM
+    )
+endif ()

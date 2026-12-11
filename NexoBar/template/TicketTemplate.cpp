@@ -49,6 +49,7 @@ namespace {
         if (value.empty()) return {};
         std::string bytes;
         bytes.append("\x1b\x61\x01", 3);
+        bytes += "QR tributario:\n";
         bytes.append("\x1d\x28\x6b\x04\x00\x31\x41\x32\x00", 9);
         bytes.append("\x1d\x28\x6b\x03\x00\x31\x43\x05", 8);
         bytes.append("\x1d\x28\x6b\x03\x00\x31\x45\x31", 8);
@@ -218,7 +219,7 @@ namespace {
                 data.values.insert_or_assign("fiscal.previous_hash", fiscal->previousHash.value_or(""));
                 data.values.insert_or_assign("fiscal.generated_at", boost::posix_time::to_iso_extended_string(fiscal->generatedAt));
                 data.values.insert_or_assign("fiscal.signature_format", fiscal->signatureFormat);
-                if (fiscal->qrPayload && (FiscalService::certificateInstalled() || business.qrEnabled)) {
+                if (fiscal->qrPayload) {
                     data.values.insert_or_assign("ticket.qr", escPosQr(*fiscal->qrPayload));
                     data.values.insert_or_assign("ticket.qr_url", *fiscal->qrPayload);
                 }
@@ -291,6 +292,11 @@ namespace {
         data.values.insert_or_assign("lines", linesFor(lines, i18n, layout));
         for (const auto& [key,value]: custom.values)data.values.insert_or_assign(key, value);
         for (const auto& [key,rows]: custom.sections)data.sections.insert_or_assign(key, rows);
+        // The tax QR is always the first printed element, including in older templates.
+        if (!data.values["ticket.qr"].empty()) {
+            replaceAll(text, "{{ticket.qr}}", "");
+            text.insert(0, "{{ticket.qr}}\n");
+        }
         return TicketTemplate::render(std::move(text), data, &layout);
     }
 }

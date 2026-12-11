@@ -27,6 +27,8 @@ namespace nexobar {
 
         static void configureSigning(std::filesystem::path pkcs12Path, std::string password,
                                      std::filesystem::path schemaDirectory);
+        static void configureSigningFromSystemStore(std::string certificateSelector,
+                                                   std::filesystem::path schemaDirectory);
         static void clearSigning();
         [[nodiscard]] static bool signingConfigured();
         static void setCertificateInstalled(bool installed);
@@ -44,7 +46,7 @@ namespace nexobar {
         std::filesystem::path exportPeriod(const boost::gregorian::date& from,
                                            const boost::gregorian::date& through,
                                            FiscalExportFormat format,
-                                           const std::filesystem::path& root = "exports/fiscal");
+                                           const std::filesystem::path& root = {});
         static std::filesystem::path exportResponsibleDeclaration(
             const Business& business,
             const std::filesystem::path& root = "exports/fiscal");
